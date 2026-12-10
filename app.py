@@ -16,7 +16,31 @@ import token
 
 from flask import Flask, g, jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
+from functools import wraps
+from flask import request, jsonify, g
 
+def token_required(f):
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        auth_header = request.headers.get("Authorization", "")
+        if not auth_header.startswith("Bearer "):
+            return jsonify({"error": "authentication token required"}), 401
+
+        token = auth_header[len("Bearer "):].strip()
+        try:
+            payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+        except jwt.ExpiredSignatureError:
+            return jsonify({
+                "error": "authentication token has expired, please log in again"
+            }), 401
+        except jwt.PyJWTError:
+            return jsonify({"error": "invalid authentication token"}), 401
+
+        g.user_id = int(payload["sub"])
+        g.role = payload.get("role", "user")
+
+        return f(*args, **kwargs)
+    return wrapper
 
 import jwt
 
@@ -286,45 +310,23 @@ def update_recipe(recipe_id):
         "SELECT * FROM recipes WHERE id = ?", (recipe_id,)
     ).fetchone()
     return jsonify(recipe_to_dict(row))
-
 @app.delete("/recipes/<int:recipe_id>")
+@token_required
 def delete_recipe(recipe_id):
-    # 1–2. Verify the token and get user_id + role
-    auth_header = request.headers.get("Authorization", "")
-    if not auth_header.startswith("Bearer "):
-        return jsonify({"error": "authentication token required"}), 401
-
-    token = auth_header[len("Bearer "):].strip()
-    try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
-    except jwt.ExpiredSignatureError:
-        return jsonify({
-            "error": "authentication token has expired, please log in again"
-        }), 401
-    except jwt.PyJWTError:
-        return jsonify({"error": "invalid authentication token"}), 401
-
-    user_id = int(payload["sub"])
-    role = payload.get("role", "user")
-
     db = get_db()
 
-    # 3–4. Load recipe and check existence
     existing = db.execute(
         "SELECT owner_id FROM recipes WHERE id = ?", (recipe_id,)
     ).fetchone()
     if existing is None:
         return jsonify({"error": "recipe not found"}), 404
 
-    # 5. Ownership + admin check
-    if existing["owner_id"] != user_id and role != "admin":
+    if existing["owner_id"] != g.user_id and g.role != "admin":
         return jsonify({"error": "you can only delete your own recipes"}), 403
 
-    # 6. Perform delete
     db.execute("DELETE FROM recipes WHERE id = ?", (recipe_id,))
     db.commit()
     return "", 204
-
 
 if __name__ == "__main__":
     app.run(debug=True)
