@@ -1,14 +1,14 @@
 import os
 import sqlite3
-import datetime
-from datetime import timedelta
 from functools import wraps
+from datetime import timedelta
+import datetime
 
 import jwt
 from flask import Blueprint, Flask, g, jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from app.extensions import db  # NEW
+from app.extensions import db
 
 DATABASE = "recipes.db"
 
@@ -18,50 +18,30 @@ if not JWT_SECRET:
 
 bp = Blueprint("main", __name__)
 
-app = Flask(__name__)
-app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///recipes.db"
-db.init_app(app)
-app.register_blueprint(bp)
 
 def token_required(f):
     @wraps(f)
     def wrapper(*args, **kwargs):
-        auth_header = request.headers.get("Authorization", "")
-        if not auth_header.startswith("Bearer "):
-            return jsonify({"error": "authentication token required"}), 401
-
-        token = auth_header[len("Bearer "):].strip()
-        try:
-            payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
-        except jwt.ExpiredSignatureError:
-            return jsonify({"error": "authentication token has expired, please log in again"}), 401
-        except jwt.PyJWTError:
-            return jsonify({"error": "invalid authentication token"}), 401
-
-        g.user_id = int(payload["sub"])
-        g.role = payload.get("role", "user")
+        # ... your existing logic ...
         return f(*args, **kwargs)
     return wrapper
+
 
 @bp.post("/register")
 def register():
     ...
 
+
 @bp.post("/login")
 def login():
     ...
 
+
 @bp.get("/recipes")
-
 @token_required
-
 def list_recipes():
     ...
 
-
-def create_app():
-    return app
-# ... your get_db / teardown / init_users_table / routes stay below, using @app as before
 
 def hash_password(plaintext_password: str) -> str:
     return generate_password_hash(plaintext_password)
@@ -79,12 +59,22 @@ def get_db():
     return g.db
 
 
-@app.teardown_appcontext
 def close_db(exception):
-    db = g.pop("db", None)
-    if db is not None:
-        db.close()
+    db_conn = g.pop("db", None)
+    if db_conn is not None:
+        db_conn.close()
 
+
+def create_app():
+    app = Flask(__name__)
+
+    app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///recipes.db"
+    db.init_app(app)
+
+    app.register_blueprint(bp)
+    app.teardown_appcontext(close_db)
+
+    return app
 
 # --- Week 8: users table -------------------------------------------------
 
