@@ -1,23 +1,22 @@
-"""Recipe Box API — BE104 course skeleton.
-
-A working Flask + SQLite CRUD API for recipes. It stores data perfectly —
-and it trusts everyone. There is no authentication and no authorization yet.
-That is the point: you will add both, lesson by lesson, in Units 2 and 3.
-
-Week 8 additions: a users table, POST /register and POST /login.
-"""
-
-
-import sqlite3
 import os
+import sqlite3
 import datetime
 from datetime import timedelta
-import token
-
-from flask import Flask, g, jsonify, request
-from werkzeug.security import check_password_hash, generate_password_hash
 from functools import wraps
-from flask import request, jsonify, g
+
+import jwt
+from flask import Blueprint, Flask, g, jsonify, request
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from app.extensions import db  # NEW
+
+DATABASE = "recipes.db"
+
+JWT_SECRET = os.getenv("JWT_SECRET")
+if not JWT_SECRET:
+    raise RuntimeError("JWT_SECRET is not set. Set it before starting the app.")
+
+bp = Blueprint("main", __name__)
 
 def token_required(f):
     @wraps(f)
@@ -30,29 +29,43 @@ def token_required(f):
         try:
             payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
         except jwt.ExpiredSignatureError:
-            return jsonify({
-                "error": "authentication token has expired, please log in again"
-            }), 401
+            return jsonify({"error": "authentication token has expired, please log in again"}), 401
         except jwt.PyJWTError:
             return jsonify({"error": "invalid authentication token"}), 401
 
         g.user_id = int(payload["sub"])
         g.role = payload.get("role", "user")
-
         return f(*args, **kwargs)
     return wrapper
 
-import jwt
+@bp.post("/register")
+def register():
+    ...
 
-DATABASE = "recipes.db"
+@bp.post("/login")
+def login():
+    ...
 
-JWT_SECRET = os.getenv("JWT_SECRET")
-JWT_SECRET = os.getenv("JWT_SECRET")
-print("JWT_SECRET is:", repr(JWT_SECRET))
-print("JWT_SECRET type/value:", type(JWT_SECRET), repr(JWT_SECRET))
+@bp.get("/recipes")
 
-app = Flask(__name__)
+@token_required
 
+def list_recipes():
+    ...
+
+
+def create_app():
+    app = Flask(__name__)
+
+    app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///recipes.db"
+    
+    db.init_app(app)          # wire SQLAlchemy
+    app.register_blueprint(bp)
+
+    app.teardown_appcontext(close_db)  # only if close_db is defined above
+
+    return app
+# ... your get_db / teardown / init_users_table / routes stay below, using @app as before
 
 def hash_password(plaintext_password: str) -> str:
     return generate_password_hash(plaintext_password)
