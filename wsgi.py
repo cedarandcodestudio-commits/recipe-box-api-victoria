@@ -18,6 +18,11 @@ if not JWT_SECRET:
 
 bp = Blueprint("main", __name__)
 
+app = Flask(__name__)
+app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///recipes.db"
+db.init_app(app)
+app.register_blueprint(bp)
+
 def token_required(f):
     @wraps(f)
     def wrapper(*args, **kwargs):
@@ -55,15 +60,6 @@ def list_recipes():
 
 
 def create_app():
-    app = Flask(__name__)
-
-    app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///recipes.db"
-    
-    db.init_app(app)          # wire SQLAlchemy
-    app.register_blueprint(bp)
-
-    app.teardown_appcontext(close_db)  # only if close_db is defined above
-
     return app
 # ... your get_db / teardown / init_users_table / routes stay below, using @app as before
 
