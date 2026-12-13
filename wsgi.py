@@ -1,8 +1,14 @@
+"""Recipe Box API — BE104 course skeleton.
+
+Week 8: users table, POST /register and POST /login, JWT auth.
+Refactored into a create_app() factory + Blueprint.
+"""
+
 import os
 import sqlite3
-from functools import wraps
-from datetime import timedelta
 import datetime
+from datetime import timedelta
+from functools import wraps
 
 import jwt
 from flask import Blueprint, Flask, g, jsonify, request
@@ -19,37 +25,7 @@ if not JWT_SECRET:
 bp = Blueprint("main", __name__)
 
 
-def token_required(f):
-    @wraps(f)
-    def wrapper(*args, **kwargs):
-        # ... your existing logic ...
-        return f(*args, **kwargs)
-    return wrapper
-
-
-@bp.post("/register")
-def register():
-    ...
-
-
-@bp.post("/login")
-def login():
-    ...
-
-
-@bp.get("/recipes")
-@token_required
-def list_recipes():
-    ...
-
-
-def hash_password(plaintext_password: str) -> str:
-    return generate_password_hash(plaintext_password)
-
-
-def verify_password(stored_hash: str, candidate_password: str) -> bool:
-    return check_password_hash(stored_hash, candidate_password)
-
+# --- Database helpers ----------------------------------------------------
 
 def get_db():
     if "db" not in g:
@@ -59,49 +35,64 @@ def get_db():
     return g.db
 
 
-def close_db(exception):
-    db_conn = g.pop("db", None)
-    if db_conn is not None:
-        db_conn.close()
+def close_db(exception=None):
+    conn = g.pop("db", None)
+    if conn is not None:
+        conn.close()
 
-
-def create_app():
-    app = Flask(__name__)
-
-    app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///recipes.db"
-    db.init_app(app)
-
-    app.register_blueprint(bp)
-    app.teardown_appcontext(close_db)
-
-    return app
-
-# --- Week 8: users table -------------------------------------------------
 
 def init_users_table():
-    """Create the users table if it doesn't exist yet."""
-    with app.app_context():
-        db = get_db()
-        db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT NOT NULL UNIQUE,
-                password_hash TEXT NOT NULL
-            )
-            """
+    """Create the users table if it doesn't exist yet.
+    Must be called inside an app context (create_app does this)."""
+    conn = get_db()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL
         )
-        db.commit()
+        """
+    )
+    conn.commit()
 
 
-init_users_table()
+# --- Auth helpers --------------------------------------------------------
+
+def hash_password(plaintext_password: str) -> str:
+    return generate_password_hash(plaintext_password)
+
+
+def verify_password(stored_hash: str, candidate_password: str) -> bool:
+    return check_password_hash(stored_hash, candidate_password)
+
+
+def token_required(f):
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        auth_header = request.headers.get("Authorization", "")
+        if not auth_header.startswith("Bearer "):
+            return jsonify({"error": "authentication token required"}), 401
+
+        token = auth_header[len("Bearer "):].strip()
+        try:
+            payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+        except jwt.ExpiredSignatureError:
+            return jsonify({
+                "error": "authentication token has expired, please log in again"
+            }), 401
+        except jwt.PyJWTError:
+            return jsonify({"error": "invalid authentication token"}), 401
+
+        g.user_id = int(payload["sub"])
+        g.role = payload.get("role", "user")
+        return f(*args, **kwargs)
+    return wrapper
 
 
 def read_credentials():
     """Return (username, password) or None if the body is missing/invalid."""
-    print("DEBUG raw data:", request.data)
     data = request.get_json(silent=True) or {}
-    print("DEBUG parsed json:", data)
     username = data.get("username")
     password = data.get("password")
     if not isinstance(username, str) or not isinstance(password, str):
@@ -111,27 +102,28 @@ def read_credentials():
         return None
     return username, password
 
-# --- Week 8: auth routes -------------------------------------------------
 
-@app.post("/register")
+# --- Auth routes ---------------------------------------------------------
+
+@bp.post("/register")
 def register():
     creds = read_credentials()
     if creds is None:
         return jsonify({"error": "username and password are required"}), 400
     username, password = creds
-    db = get_db()
+    conn = get_db()
     try:
-        cur = db.execute(
+        cur = conn.execute(
             "INSERT INTO users (username, password_hash) VALUES (?, ?)",
             (username, hash_password(password)),
         )
-        db.commit()
+        conn.commit()
     except sqlite3.IntegrityError:
         return jsonify({"error": "username already taken"}), 409
     return jsonify({"id": cur.lastrowid, "username": username}), 201
 
 
-@app.post("/login")
+@bp.post("/login")
 def login():
     creds = read_credentials()
     if creds is None:
@@ -145,20 +137,18 @@ def login():
     if row is None or not verify_password(row["password_hash"], password):
         return jsonify({"error": "invalid username or password"}), 401
 
-    # Credentials are valid: issue a signed JWT
-    user_id = row["id"]
-    now = datetime.datetime.utcnow()
+    now = datetime.datetime.now(datetime.timezone.utc)
     exp = now + timedelta(hours=1)
+    # The users table may not have a role column yet; default to "user".
+    role = row["role"] if "role" in row.keys() else "user"
 
     payload = {
-    "sub": str(user_id),
-    "username": row["username"],
-    "role": row["role"],
-    "exp": int(exp.timestamp()),
-}
-
+        "sub": str(row["id"]),
+        "username": row["username"],
+        "role": role,
+        "exp": int(exp.timestamp()),
+    }
     token = jwt.encode(payload, JWT_SECRET, algorithm="HS256")
-
 
     return jsonify({
         "message": "login successful",
@@ -167,7 +157,7 @@ def login():
     })
 
 
-# --- Recipes (unchanged) -------------------------------------------------
+# --- Recipes -------------------------------------------------------------
 
 def recipe_to_dict(row):
     return {
@@ -179,18 +169,18 @@ def recipe_to_dict(row):
     }
 
 
-@app.get("/")
+@bp.get("/")
 def hello():
     return jsonify({"message": "Recipe Box API", "recipes": "/recipes"})
 
 
-@app.get("/recipes")
+@bp.get("/recipes")
 def list_recipes():
     rows = get_db().execute("SELECT * FROM recipes ORDER BY id").fetchall()
     return jsonify([recipe_to_dict(r) for r in rows])
 
 
-@app.get("/recipes/<int:recipe_id>")
+@bp.get("/recipes/<int:recipe_id>")
 def get_recipe(recipe_id):
     row = get_db().execute(
         "SELECT * FROM recipes WHERE id = ?", (recipe_id,)
@@ -200,36 +190,18 @@ def get_recipe(recipe_id):
     return jsonify(recipe_to_dict(row))
 
 
-@app.post("/recipes")
+@bp.post("/recipes")
+@token_required
 def create_recipe():
-    auth_header = request.headers.get("Authorization", "")
-    if not auth_header.startswith("Bearer "):
-        return jsonify({"error": "authentication token required"}), 401
-
-    token = auth_header[len("Bearer "):].strip()
-    try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
-    except jwt.ExpiredSignatureError:
-        return jsonify({
-            "error": "authentication token has expired, please log in again"
-        }), 401
-    except jwt.PyJWTError:
-        return jsonify({
-            "error": "invalid authentication token"
-        }), 401
-
-    user_id = payload["user_id"]  # use whatever key your login route puts in the token
-
     data = request.get_json(silent=True)
     if not data:
         return jsonify({"error": "a JSON body is required"}), 400
     if not data.get("title") or not data.get("ingredients"):
         return jsonify({"error": "title and ingredients are required"}), 400
-    payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
-    user_id = int(payload["sub"])
-    db = get_db()
+
+    conn = get_db()
     try:
-        cur = db.execute(
+        cur = conn.execute(
             "INSERT INTO recipes (title, ingredients, instructions, is_public, owner_id)"
             " VALUES (?, ?, ?, ?, ?)",
             (
@@ -237,51 +209,31 @@ def create_recipe():
                 data["ingredients"],
                 data.get("instructions", ""),
                 1 if data.get("is_public", True) else 0,
-                user_id,
+                g.user_id,
             ),
         )
-        db.commit()
+        conn.commit()
     except sqlite3.IntegrityError:
         return jsonify({"error": "a recipe with that title already exists"}), 409
 
-    row = db.execute(
+    row = conn.execute(
         "SELECT * FROM recipes WHERE id = ?", (cur.lastrowid,)
     ).fetchone()
     return jsonify(recipe_to_dict(row)), 201
 
-@app.patch("/recipes/<int:recipe_id>")
+
+@bp.patch("/recipes/<int:recipe_id>")
+@token_required
 def update_recipe(recipe_id):
-    # 1–2. Verify the token and get user_id
-    auth_header = request.headers.get("Authorization", "")
-    if not auth_header.startswith("Bearer "):
-        return jsonify({"error": "authentication token required"}), 401
-
-    token = auth_header[len("Bearer "):].strip()
-    try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
-    except jwt.ExpiredSignatureError:
-        return jsonify({
-            "error": "authentication token has expired, please log in again"
-        }), 401
-    except jwt.PyJWTError:
-        return jsonify({"error": "invalid authentication token"}), 401
-
-    user_id = int(payload["sub"])
-
-    # 3–5. Check the recipe exists and belongs to this user
-    db = get_db()
-    existing = db.execute(
+    conn = get_db()
+    existing = conn.execute(
         "SELECT owner_id FROM recipes WHERE id = ?", (recipe_id,)
     ).fetchone()
-    role = payload.get("role", "user")
-
     if existing is None:
         return jsonify({"error": "recipe not found"}), 404
-    
-    if existing["owner_id"] != user_id and role != "admin":
+    if existing["owner_id"] != g.user_id and g.role != "admin":
         return jsonify({"error": "you can only edit your own recipes"}), 403
 
-    # 6. Your original update logic
     data = request.get_json(silent=True)
     if not data:
         return jsonify({"error": "a JSON body is required"}), 400
@@ -298,34 +250,53 @@ def update_recipe(recipe_id):
     values.append(recipe_id)
 
     try:
-        db.execute(
+        conn.execute(
             f"UPDATE recipes SET {', '.join(fields)} WHERE id = ?", values
         )
-        db.commit()
+        conn.commit()
     except sqlite3.IntegrityError:
         return jsonify({"error": "a recipe with that title already exists"}), 409
 
-    row = db.execute(
+    row = conn.execute(
         "SELECT * FROM recipes WHERE id = ?", (recipe_id,)
     ).fetchone()
     return jsonify(recipe_to_dict(row))
-@app.delete("/recipes/<int:recipe_id>")
+
+
+@bp.delete("/recipes/<int:recipe_id>")
 @token_required
 def delete_recipe(recipe_id):
-    db = get_db()
-
-    existing = db.execute(
+    conn = get_db()
+    existing = conn.execute(
         "SELECT owner_id FROM recipes WHERE id = ?", (recipe_id,)
     ).fetchone()
     if existing is None:
         return jsonify({"error": "recipe not found"}), 404
-
     if existing["owner_id"] != g.user_id and g.role != "admin":
         return jsonify({"error": "you can only delete your own recipes"}), 403
 
-    db.execute("DELETE FROM recipes WHERE id = ?", (recipe_id,))
-    db.commit()
+    conn.execute("DELETE FROM recipes WHERE id = ?", (recipe_id,))
+    conn.commit()
     return "", 204
 
+
+# --- App factory ---------------------------------------------------------
+
+def create_app():
+    app = Flask(__name__)
+
+    app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///instance/recipe-box.sqlite"
+    app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+
+    db.init_app(app)
+    app.register_blueprint(bp)
+    app.teardown_appcontext(close_db)
+
+    with app.app_context():
+        init_users_table()
+
+    return app
+
+
 if __name__ == "__main__":
-    app.run(debug=True)
+    create_app().run(debug=True)
