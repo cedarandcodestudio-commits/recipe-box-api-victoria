@@ -68,3 +68,25 @@ def login():
         "username": user.username,
         "token": token,
     })
+
+
+
+@users_bp.get("/me")
+def me():
+    header = request.headers.get("Authorization", "")
+    if not header.startswith("Bearer "):
+        return jsonify({"error": "invalid or missing user token"}), 401
+    try:
+        claims = jwt.decode(
+            header[len("Bearer "):].strip(),
+            current_app.config["JWT_SECRET"],
+            algorithms=["HS256"],
+            options={"require": ["sub", "exp"]},
+        )
+    except jwt.PyJWTError:
+        return jsonify({"error": "invalid or missing user token"}), 401
+
+    user = db.session.get(User, int(claims["sub"]))
+    if user is None:
+        return jsonify({"error": "user not found"}), 404
+    return jsonify({"id": user.id, "username": user.username})
