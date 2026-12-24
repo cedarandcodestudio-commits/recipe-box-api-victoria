@@ -7,6 +7,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from app.extensions import db
 from services.users.models import User
+from services.users.limits import limiter
 
 users_bp = Blueprint("users", __name__)
 
@@ -25,6 +26,7 @@ def read_credentials():
 
 
 @users_bp.post("/register")
+@limiter.limit("5 per minute")
 def register():
     creds = read_credentials()
     if creds is None:
@@ -41,6 +43,7 @@ def register():
 
 
 @users_bp.post("/login")
+@limiter.limit("5 per minute")
 def login():
     creds = read_credentials()
     if creds is None:

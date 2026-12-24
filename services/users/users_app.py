@@ -1,8 +1,9 @@
 import os
 
-from flask import Flask
+from flask import Flask, jsonify
 from flask_migrate import Migrate
 from app.extensions import db
+from services.users.limits import limiter
 from services.users.models import User
 from services.users.routes import users_bp
 
@@ -20,6 +21,11 @@ def create_app():
 
     db.init_app(app)
     migrate.init_app(app, db, directory="services/users/migrations")
+    limiter.init_app(app)
+
+    @app.errorhandler(429)
+    def too_many_requests(error):
+        return jsonify({"error": "too many attempts, try again in a minute"}), 429
 
     app.register_blueprint(users_bp)
 
